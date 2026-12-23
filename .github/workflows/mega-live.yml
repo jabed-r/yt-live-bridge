@@ -1,4 +1,4 @@
-name: Mega YT Live (Secret Key)
+name: Mega YT Live (Actions Only)
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       loop_enabled:
-        description: "Loop mode (true/false)"
+        description: "Loop mode (true = loop, false = play once & end)"
         required: true
         type: choice
         options:
@@ -16,7 +16,7 @@ on:
           - "false"
         default: "true"
       hours:
-        description: "Loop hours (2, 3, or 4)"
+        description: "Loop duration in hours (2, 3, or 4)"
         required: true
         type: choice
         options:
@@ -41,7 +41,7 @@ jobs:
           rm -f video.mp4
           OK=0
           for i in 1 2 3; do
-            echo "Attempt $i..."
+            echo "Download attempt $i..."
             if megadl --path video.mp4 "${{ inputs.mega_url }}" && test -s video.mp4; then
               if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 video.mp4 >/dev/null 2>&1; then
                 OK=1
@@ -54,7 +54,7 @@ jobs:
           test "$OK" -eq 1
           ls -lh video.mp4
 
-      - name: Stream to YouTube (Using Secret Key)
+      - name: Stream to YouTube (Secret Key)
         env:
           STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
