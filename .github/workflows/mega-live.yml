@@ -16,19 +16,20 @@ on:
           - "false"
         default: "true"
       hours:
-        description: "Loop duration in hours (2, 3, or 4)"
+        description: "Loop duration in hours (2, 3, 4, or 5)"
         required: true
         type: choice
         options:
           - "2"
           - "3"
           - "4"
+          - "5"
         default: "2"
 
 jobs:
   stream:
     runs-on: ubuntu-latest
-    timeout-minutes: 275
+    timeout-minutes: 350
 
     steps:
       - name: Install FFmpeg & Megatools
