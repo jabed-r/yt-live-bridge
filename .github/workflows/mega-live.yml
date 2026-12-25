@@ -26,7 +26,7 @@ on:
           - "5"
         default: "2"
       overlay_enabled:
-        description: "Apply 8s animated green-screen overlay? (true = yes, false = no)"
+        description: "Apply 8s animated green-screen overlay? (true = REQUIRED, false = no)"
         required: true
         type: choice
         options:
@@ -40,9 +40,6 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Checkout repo (for assets/overlay.mp4)
-        uses: actions/checkout@v4
-
       - name: Install FFmpeg & Megatools
         run: |
           sudo apt-get update -qq
@@ -52,8 +49,8 @@ jobs:
         run: |
           rm -f video.mp4
           OK=0
-          for i in 1 2 3; do
-            echo "Download attempt $i..."
+          for i in 1 2 3 4; do
+            echo "Video download attempt $i..."
             if megadl --path video.mp4 "${{ inputs.mega_url }}" && test -s video.mp4; then
               if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 video.mp4 >/dev/null 2>&1; then
                 OK=1
@@ -66,7 +63,41 @@ jobs:
           test "$OK" -eq 1
           ls -lh video.mp4
 
-      - name: Stream to YouTube (Secret Key)
+      - name: Prepare & Verify Overlay (Gate Before Stream)
+        if: ${{ inputs.overlay_enabled == 'true' }}
+        env:
+          OVERLAY_MEGA_URL: ${{ secrets.OVERLAY_MEGA_URL }}
+        run: |
+          echo "OVERLAY_MEGA_URL_LEN=${#OVERLAY_MEGA_URL}"
+          test -n "$OVERLAY_MEGA_URL"
+
+          rm -f overlay.mp4 overlay_ready.mp4
+          OV_OK=0
+          for i in 1 2 3 4; do
+            echo "Overlay download attempt $i..."
+            if megadl --path overlay.mp4 "$OVERLAY_MEGA_URL" && test -s overlay.mp4; then
+              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 overlay.mp4 >/dev/null 2>&1; then
+                OV_OK=1
+                break
+              fi
+            fi
+            rm -f overlay.mp4
+            sleep 5
+          done
+
+          test "$OV_OK" -eq 1
+          ls -lh overlay.mp4
+
+          # Pre-key + despill + adjust overlay once before streaming starts
+          ffmpeg -nostdin -loglevel error -y -i overlay.mp4 \
+            -vf "chromakey=0x00FF00:0.25:0.12,despill=type=green:mix=0.8:expand=0,format=rgba" \
+            -c:v qtrle -an overlay_ready.mp4
+
+          test -s overlay_ready.mp4
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 overlay_ready.mp4 >/dev/null 2>&1
+          echo "OVERLAY_READY_VERIFIED=1"
+
+      - name: Stream to YouTube (Verified Gate)
         env:
           STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
@@ -78,46 +109,42 @@ jobs:
           RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
 
           if [ "$OVERLAY_ENABLED" = "true" ]; then
-            if [ ! -f assets/overlay.mp4 ]; then
-              echo "ERROR: assets/overlay.mp4 not found in repo!"
-              ls -la assets || true
-              exit 1
-            fi
-            ls -lh assets/overlay.mp4
-            file assets/overlay.mp4 || true
-            ffprobe -v error -show_format -show_streams assets/overlay.mp4
-
-            FILTER_COMPLEX="[1:v]chromakey=0x00FF00:0.22:0.10,despill=type=green:mix=0.6:expand=0,format=rgba[ov];[ov][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1[outv]"
+            test -s overlay_ready.mp4
+            FILTER_COMPLEX="[1:v][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1:eof_action=repeat[outv]"
 
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
               while [ "$(date +%s)" -lt "$END" ]; do
-                ffmpeg -re -fflags +genpts -i video.mp4 \
-                  -stream_loop -1 -i assets/overlay.mp4 \
+                ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                  -stream_loop -1 -i overlay_ready.mp4 \
                   -filter_complex "$FILTER_COMPLEX" \
                   -map "[outv]" -map 0:a? \
                   -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
-                  -g 60 -c:a aac -b:a 128k -f flv "$RTMP_URL" || true
-                sleep 3
+                  -g 60 -keyint_min 60 -sc_threshold 0 \
+                  -c:a aac -b:a 128k -ar 44100 \
+                  -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                sleep 1
               done
             else
-              ffmpeg -re -fflags +genpts -i video.mp4 \
-                -stream_loop -1 -i assets/overlay.mp4 \
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                -stream_loop -1 -i overlay_ready.mp4 \
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
                 -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
-                -g 60 -c:a aac -b:a 128k -f flv "$RTMP_URL"
+                -g 60 -keyint_min 60 -sc_threshold 0 \
+                -c:a aac -b:a 128k -ar 44100 \
+                -f flv -flvflags no_duration_filesize "$RTMP_URL"
             fi
           else
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
               while [ "$(date +%s)" -lt "$END" ]; do
-                ffmpeg -re -fflags +genpts -i video.mp4 \
-                  -c copy -f flv "$RTMP_URL" || true
-                sleep 3
+                ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                  -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                sleep 1
               done
             else
-              ffmpeg -re -fflags +genpts -i video.mp4 \
-                -c copy -f flv "$RTMP_URL"
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL"
             fi
           fi
