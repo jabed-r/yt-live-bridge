@@ -25,6 +25,14 @@ on:
           - "4"
           - "5"
         default: "2"
+      overlay_enabled:
+        description: "Apply 8s animated green-screen overlay? (true = yes, false = no)"
+        required: true
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "false"
 
 jobs:
   stream:
@@ -32,6 +40,9 @@ jobs:
     timeout-minutes: 350
 
     steps:
+      - name: Checkout repo (for assets/overlay.mp4)
+        uses: actions/checkout@v4
+
       - name: Install FFmpeg & Megatools
         run: |
           sudo apt-get update -qq
@@ -60,18 +71,45 @@ jobs:
           STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
           HOURS: ${{ inputs.hours }}
+          OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
         run: |
           test -n "$STREAM_KEY"
           RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
 
-          if [ "$LOOP_ENABLED" = "true" ]; then
-            END=$(( $(date +%s) + HOURS * 3600 ))
-            while [ "$(date +%s)" -lt "$END" ]; do
+          if [ "$OVERLAY_ENABLED" = "true" ]; then
+            test -f assets/overlay.mp4
+            ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 assets/overlay.mp4 >/dev/null 2>&1
+            FILTER_COMPLEX="[1:v]chromakey=0x00FF00:0.22:0.10,despill=type=green:mix=0.6:expand=0,format=rgba[ov];[ov][0:v]scale2ref[ov_s][base];[base][ov_s]overlay=0:0:shortest=1[outv]"
+
+            if [ "$LOOP_ENABLED" = "true" ]; then
+              END=$(( $(date +%s) + HOURS * 3600 ))
+              while [ "$(date +%s)" -lt "$END" ]; do
+                ffmpeg -re -fflags +genpts -i video.mp4 \
+                  -stream_loop -1 -i assets/overlay.mp4 \
+                  -filter_complex "$FILTER_COMPLEX" \
+                  -map "[outv]" -map 0:a? \
+                  -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+                  -g 60 -c:a copy -f flv "$RTMP_URL" || true
+                sleep 3
+              done
+            else
               ffmpeg -re -fflags +genpts -i video.mp4 \
-                -c copy -f flv "$RTMP_URL" || true
-              sleep 3
-            done
+                -stream_loop -1 -i assets/overlay.mp4 \
+                -filter_complex "$FILTER_COMPLEX" \
+                -map "[outv]" -map 0:a? \
+                -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+                -g 60 -c:a copy -f flv "$RTMP_URL"
+            fi
           else
-            ffmpeg -re -fflags +genpts -i video.mp4 \
-              -c copy -f flv "$RTMP_URL"
+            if [ "$LOOP_ENABLED" = "true" ]; then
+              END=$(( $(date +%s) + HOURS * 3600 ))
+              while [ "$(date +%s)" -lt "$END" ]; do
+                ffmpeg -re -fflags +genpts -i video.mp4 \
+                  -c copy -f flv "$RTMP_URL" || true
+                sleep 3
+              done
+            else
+              ffmpeg -re -fflags +genpts -i video.mp4 \
+                -c copy -f flv "$RTMP_URL"
+            fi
           fi
