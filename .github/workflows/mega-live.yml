@@ -40,10 +40,10 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Install FFmpeg & Megatools
+      - name: Install FFmpeg, Megatools & Curl
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg megatools
+          sudo apt-get install -y -qq ffmpeg megatools curl
 
       - name: Download & Verify Video from Mega
         run: |
@@ -63,38 +63,113 @@ jobs:
           test "$OK" -eq 1
           ls -lh video.mp4
 
-      - name: Prepare & Verify Overlay (Gate Before Stream)
+      - name: Prepare & Verify Overlay (Mega Primary -> GDrive Backup Gate)
         if: ${{ inputs.overlay_enabled == 'true' }}
         env:
           OVERLAY_MEGA_URL: ${{ secrets.OVERLAY_MEGA_URL }}
+          OVERLAY_GDRIVE_URL: ${{ secrets.OVERLAY_GDRIVE_URL }}
         run: |
-          echo "OVERLAY_MEGA_URL_LEN=${#OVERLAY_MEGA_URL}"
-          test -n "$OVERLAY_MEGA_URL"
-
-          rm -f overlay.mp4 overlay_ready.mp4
+          rm -f overlay.mp4 overlay_ready.mov mega_err.log gdrive_err.log
           OV_OK=0
-          for i in 1 2 3 4; do
-            echo "Overlay download attempt $i..."
-            if megadl --path overlay.mp4 "$OVERLAY_MEGA_URL" && test -s overlay.mp4; then
-              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 overlay.mp4 >/dev/null 2>&1; then
+          OVERLAY_SOURCE=""
+
+          verify_media() {
+            local f="$1"
+            test -s "$f" || return 1
+            if file "$f" 2>/dev/null | grep -qiE "HTML|ASCII text|XML"; then
+              return 1
+            fi
+            ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$f" >/dev/null 2>&1
+          }
+
+          # 1) Primary: Mega only
+          if [ -n "$OVERLAY_MEGA_URL" ]; then
+            echo "OVERLAY_MEGA_URL_LEN=${#OVERLAY_MEGA_URL}"
+            for i in 1 2 3 4; do
+              echo "[MEGA] Overlay download attempt $i..."
+              if megadl --path overlay.mp4 "$OVERLAY_MEGA_URL" >mega_err.log 2>&1 && verify_media overlay.mp4; then
                 OV_OK=1
+                OVERLAY_SOURCE="MEGA"
                 break
               fi
-            fi
-            rm -f overlay.mp4
-            sleep 5
-          done
+              echo "[MEGA] Attempt $i failed:"
+              tail -n 5 mega_err.log 2>/dev/null || true
+              rm -f overlay.mp4
+              sleep 5
+            done
+          else
+            echo "[MEGA] Skipped: OVERLAY_MEGA_URL is empty." >mega_err.log
+          fi
 
-          test "$OV_OK" -eq 1
+          # 2) Backup-only: Google Drive (runs ONLY if Mega failed)
+          if [ "$OV_OK" -ne 1 ]; then
+            if [ -n "$OVERLAY_GDRIVE_URL" ]; then
+              echo "Mega failed -> using Google Drive backup only..."
+              echo "OVERLAY_GDRIVE_URL_LEN=${#OVERLAY_GDRIVE_URL}"
+
+              FILE_ID=""
+              if echo "$OVERLAY_GDRIVE_URL" | grep -qE '/d/[a-zA-Z0-9_-]+'; then
+                FILE_ID=$(echo "$OVERLAY_GDRIVE_URL" | sed -nE 's|.*/d/([a-zA-Z0-9_-]+).*|\1|p')
+              elif echo "$OVERLAY_GDRIVE_URL" | grep -qE 'id=[a-zA-Z0-9_-]+'; then
+                FILE_ID=$(echo "$OVERLAY_GDRIVE_URL" | sed -nE 's/.*id=([a-zA-Z0-9_-]+).*/\1/p')
+              elif echo "$OVERLAY_GDRIVE_URL" | grep -qE '^[a-zA-Z0-9_-]{15,}$'; then
+                FILE_ID="$OVERLAY_GDRIVE_URL"
+              fi
+
+              for i in 1 2 3 4; do
+                echo "[GDRIVE] Backup download attempt $i..."
+                : >gdrive_err.log
+                if [ -n "$FILE_ID" ]; then
+                  DL_URL="https://drive.google.com/uc?export=download&confirm=t&id=${FILE_ID}"
+                else
+                  DL_URL="$OVERLAY_GDRIVE_URL"
+                fi
+
+                if curl -fsSL -L -c /tmp/gd_cookies -b /tmp/gd_cookies "$DL_URL" -o overlay.mp4 2>gdrive_err.log; then
+                  if file overlay.mp4 2>/dev/null | grep -qiE "HTML" && [ -n "$FILE_ID" ]; then
+                    CONFIRM=$(grep -oE 'confirm=[0-9A-Za-z_-]+' overlay.mp4 | head -n1 | cut -d= -f2 || true)
+                    if [ -n "$CONFIRM" ]; then
+                      curl -fsSL -L -c /tmp/gd_cookies -b /tmp/gd_cookies \
+                        "https://drive.google.com/uc?export=download&confirm=${CONFIRM}&id=${FILE_ID}" \
+                        -o overlay.mp4 2>>gdrive_err.log || true
+                    fi
+                  fi
+                  if verify_media overlay.mp4; then
+                    OV_OK=1
+                    OVERLAY_SOURCE="GDRIVE_BACKUP"
+                    break
+                  fi
+                fi
+
+                echo "[GDRIVE] Attempt $i failed:"
+                tail -n 5 gdrive_err.log 2>/dev/null || true
+                rm -f overlay.mp4
+                sleep 5
+              done
+            else
+              echo "[GDRIVE] Skipped: OVERLAY_GDRIVE_URL is empty." >gdrive_err.log
+            fi
+          fi
+
+          # Strict gate: fail if BOTH failed
+          if [ "$OV_OK" -ne 1 ]; then
+            echo "ERROR: Both MEGA and GDRIVE overlay sources failed. Aborting before stream."
+            echo "--- MEGA LOG ---"
+            cat mega_err.log 2>/dev/null || true
+            echo "--- GDRIVE LOG ---"
+            cat gdrive_err.log 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "OVERLAY_SOURCE=$OVERLAY_SOURCE"
           ls -lh overlay.mp4
 
-          # Pre-key + despill + adjust overlay once before streaming starts
+          # High-quality alpha pre-key + despill into MOV (qtrle supports alpha; MP4 does not)
           ffmpeg -nostdin -loglevel error -y -i overlay.mp4 \
             -vf "chromakey=0x00FF00:0.25:0.12,despill=type=green:mix=0.8:expand=0,format=rgba" \
-            -c:v qtrle -an overlay_ready.mp4
+            -c:v qtrle -an overlay_ready.mov
 
-          test -s overlay_ready.mp4
-          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 overlay_ready.mp4 >/dev/null 2>&1
+          verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
       - name: Stream to YouTube (Verified Gate)
@@ -109,30 +184,30 @@ jobs:
           RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
 
           if [ "$OVERLAY_ENABLED" = "true" ]; then
-            test -s overlay_ready.mp4
+            test -s overlay_ready.mov
             FILTER_COMPLEX="[1:v][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1:eof_action=repeat[outv]"
 
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
               while [ "$(date +%s)" -lt "$END" ]; do
                 ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                  -stream_loop -1 -i overlay_ready.mp4 \
+                  -stream_loop -1 -i overlay_ready.mov \
                   -filter_complex "$FILTER_COMPLEX" \
                   -map "[outv]" -map 0:a? \
-                  -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+                  -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                   -g 60 -keyint_min 60 -sc_threshold 0 \
-                  -c:a aac -b:a 128k -ar 44100 \
+                  -c:a aac -b:a 192k -ar 48000 \
                   -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
                 sleep 1
               done
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -stream_loop -1 -i overlay_ready.mp4 \
+                -stream_loop -1 -i overlay_ready.mov \
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
-                -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
+                -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
-                -c:a aac -b:a 128k -ar 44100 \
+                -c:a aac -b:a 192k -ar 48000 \
                 -f flv -flvflags no_duration_filesize "$RTMP_URL"
             fi
           else
