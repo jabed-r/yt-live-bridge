@@ -73,13 +73,19 @@ jobs:
           HOURS: ${{ inputs.hours }}
           OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
         run: |
+          echo "STREAM_KEY_LEN=${#STREAM_KEY}"
           test -n "$STREAM_KEY"
           RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
 
           if [ "$OVERLAY_ENABLED" = "true" ]; then
-            test -f assets/overlay.mp4
+            if [ ! -f assets/overlay.mp4 ]; then
+              echo "ERROR: assets/overlay.mp4 not found in repo!"
+              ls -la assets || true
+              exit 1
+            fi
             ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 assets/overlay.mp4 >/dev/null 2>&1
-            FILTER_COMPLEX="[1:v]chromakey=0x00FF00:0.22:0.10,despill=type=green:mix=0.6:expand=0,format=rgba[ov];[ov][0:v]scale2ref[ov_s][base];[base][ov_s]overlay=0:0:shortest=1[outv]"
+
+            FILTER_COMPLEX="[1:v]chromakey=0x00FF00:0.22:0.10,despill=type=green:mix=0.6:expand=0,format=rgba[ov];[ov][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1[outv]"
 
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
@@ -89,7 +95,7 @@ jobs:
                   -filter_complex "$FILTER_COMPLEX" \
                   -map "[outv]" -map 0:a? \
                   -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
-                  -g 60 -c:a copy -f flv "$RTMP_URL" || true
+                  -g 60 -c:a aac -b:a 128k -f flv "$RTMP_URL" || true
                 sleep 3
               done
             else
@@ -98,7 +104,7 @@ jobs:
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
                 -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \
-                -g 60 -c:a copy -f flv "$RTMP_URL"
+                -g 60 -c:a aac -b:a 128k -f flv "$RTMP_URL"
             fi
           else
             if [ "$LOOP_ENABLED" = "true" ]; then
