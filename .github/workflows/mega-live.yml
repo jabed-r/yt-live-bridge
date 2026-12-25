@@ -83,7 +83,9 @@ jobs:
               ls -la assets || true
               exit 1
             fi
-            ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 assets/overlay.mp4 >/dev/null 2>&1
+            ls -lh assets/overlay.mp4
+            file assets/overlay.mp4 || true
+            ffprobe -v error -show_format -show_streams assets/overlay.mp4
 
             FILTER_COMPLEX="[1:v]chromakey=0x00FF00:0.22:0.10,despill=type=green:mix=0.6:expand=0,format=rgba[ov];[ov][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1[outv]"
 
