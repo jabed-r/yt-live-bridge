@@ -7,6 +7,19 @@ on:
         description: "Mega Video Link"
         required: true
         type: string
+      intro_enabled:
+        description: "Play 10-20s starting video once before live? (true = yes, false = no)"
+        required: true
+        type: choice
+        options:
+          - "false"
+          - "true"
+        default: "false"
+      intro_mega_url:
+        description: "Starting Video Mega Link (optional; leave empty to skip)"
+        required: false
+        default: ""
+        type: string
       loop_enabled:
         description: "Loop mode (true = loop, false = play once & end)"
         required: true
@@ -63,6 +76,27 @@ jobs:
           test "$OK" -eq 1
           ls -lh video.mp4
 
+      - name: Download & Verify Starting Intro (Optional, No Overlay)
+        if: ${{ inputs.intro_enabled == 'true' && inputs.intro_mega_url != '' }}
+        env:
+          INTRO_MEGA_URL: ${{ inputs.intro_mega_url }}
+        run: |
+          rm -f intro.mp4
+          OK=0
+          for i in 1 2 3 4; do
+            echo "Intro download attempt $i..."
+            if megadl --path intro.mp4 "$INTRO_MEGA_URL" && test -s intro.mp4; then
+              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 intro.mp4 >/dev/null 2>&1; then
+                OK=1
+                break
+              fi
+            fi
+            rm -f intro.mp4
+            sleep 5
+          done
+          test "$OK" -eq 1
+          ls -lh intro.mp4
+
       - name: Prepare & Verify Overlay (Mega Primary -> GDrive Backup Gate)
         if: ${{ inputs.overlay_enabled == 'true' }}
         env:
@@ -82,7 +116,6 @@ jobs:
             ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$f" >/dev/null 2>&1
           }
 
-          # 1) Primary: Mega only
           if [ -n "$OVERLAY_MEGA_URL" ]; then
             echo "OVERLAY_MEGA_URL_LEN=${#OVERLAY_MEGA_URL}"
             for i in 1 2 3 4; do
@@ -101,7 +134,6 @@ jobs:
             echo "[MEGA] Skipped: OVERLAY_MEGA_URL is empty." >mega_err.log
           fi
 
-          # 2) Backup-only: Google Drive (runs ONLY if Mega failed)
           if [ "$OV_OK" -ne 1 ]; then
             if [ -n "$OVERLAY_GDRIVE_URL" ]; then
               echo "Mega failed -> using Google Drive backup only..."
@@ -151,7 +183,6 @@ jobs:
             fi
           fi
 
-          # Strict gate: fail if BOTH failed
           if [ "$OV_OK" -ne 1 ]; then
             echo "ERROR: Both MEGA and GDRIVE overlay sources failed. Aborting before stream."
             echo "--- MEGA LOG ---"
@@ -164,7 +195,6 @@ jobs:
           echo "OVERLAY_SOURCE=$OVERLAY_SOURCE"
           ls -lh overlay.mp4
 
-          # High-quality alpha pre-key + despill into MOV (qtrle supports alpha; MP4 does not)
           ffmpeg -nostdin -loglevel error -y -i overlay.mp4 \
             -vf "chromakey=0x00FF00:0.25:0.12,despill=type=green:mix=0.8:expand=0,format=rgba" \
             -c:v qtrle -an overlay_ready.mov
@@ -178,10 +208,25 @@ jobs:
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
           HOURS: ${{ inputs.hours }}
           OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
+          INTRO_ENABLED: ${{ inputs.intro_enabled }}
         run: |
           echo "STREAM_KEY_LEN=${#STREAM_KEY}"
           test -n "$STREAM_KEY"
           RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
+
+          if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
+            echo "Playing one-time starting video (no overlay)..."
+            if [ "$OVERLAY_ENABLED" = "true" ]; then
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
+                -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
+                -g 60 -keyint_min 60 -sc_threshold 0 \
+                -c:a aac -b:a 192k -ar 48000 \
+                -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+            else
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
+                -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+            fi
+          fi
 
           if [ "$OVERLAY_ENABLED" = "true" ]; then
             test -s overlay_ready.mov
