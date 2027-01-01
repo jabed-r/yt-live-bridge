@@ -1,4 +1,4 @@
-name: Mega YT Live (Actions Only)
+name: Mega YT + Kick Live (Actions Only)
 
 on:
   workflow_dispatch:
@@ -7,6 +7,15 @@ on:
         description: "Mega Video Link"
         required: true
         type: string
+      platform:
+        description: "Target platform (youtube, kick, or both)"
+        required: true
+        type: choice
+        options:
+          - "youtube"
+          - "kick"
+          - "both"
+        default: "youtube"
       intro_enabled:
         description: "Play 10-20s starting video once before live? (true = yes, false = no)"
         required: true
@@ -202,29 +211,58 @@ jobs:
           verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
-      - name: Stream to YouTube (Verified Gate)
+      - name: Stream to YouTube / Kick / Both (Verified Gate)
         env:
-          STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+          PLATFORM: ${{ inputs.platform }}
+          YT_STREAM_KEY: ${{ secrets.YT_STREAM_KEY }}
+          KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
+          KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
           HOURS: ${{ inputs.hours }}
           OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
           INTRO_ENABLED: ${{ inputs.intro_enabled }}
         run: |
-          echo "STREAM_KEY_LEN=${#STREAM_KEY}"
-          test -n "$STREAM_KEY"
-          RTMP_URL="rtmp://a.rtmp.youtube.com/live2/${STREAM_KEY}"
+          YT_URL=""
+          KICK_URL=""
+
+          if [ "$PLATFORM" = "youtube" ] || [ "$PLATFORM" = "both" ]; then
+            echo "YT_KEY_LEN=${#YT_STREAM_KEY}"
+            test -n "$YT_STREAM_KEY"
+            YT_URL="rtmp://a.rtmp.youtube.com/live2/${YT_STREAM_KEY}"
+          fi
+
+          if [ "$PLATFORM" = "kick" ] || [ "$PLATFORM" = "both" ]; then
+            echo "KICK_KEY_LEN=${#KICK_STREAM_KEY}"
+            test -n "$KICK_RTMP_URL"
+            test -n "$KICK_STREAM_KEY"
+            KICK_BASE="${KICK_RTMP_URL%/}"
+            KICK_URL="${KICK_BASE}/${KICK_STREAM_KEY}"
+          fi
+
+          if [ "$PLATFORM" = "both" ]; then
+            OUT_FMT="tee"
+            OUT_TARGET="[f=flv:onfail=ignore]${YT_URL}|[f=flv:onfail=ignore]${KICK_URL}"
+          elif [ "$PLATFORM" = "kick" ]; then
+            OUT_FMT="flv"
+            OUT_TARGET="$KICK_URL"
+          else
+            OUT_FMT="flv"
+            OUT_TARGET="$YT_URL"
+          fi
+
+          echo "STREAM_PLATFORM=$PLATFORM"
 
           if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
             echo "Playing one-time starting video (no overlay)..."
-            if [ "$OVERLAY_ENABLED" = "true" ]; then
+            if [ "$OVERLAY_ENABLED" = "true" ] || [ "$PLATFORM" = "both" ]; then
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
-                -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
             fi
           fi
 
@@ -242,7 +280,7 @@ jobs:
                   -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                   -g 60 -keyint_min 60 -sc_threshold 0 \
                   -c:a aac -b:a 192k -ar 48000 \
-                  -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                  -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
                 sleep 1
               done
             else
@@ -253,18 +291,18 @@ jobs:
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -f flv -flvflags no_duration_filesize "$RTMP_URL"
+                -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET"
             fi
           else
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
               while [ "$(date +%s)" -lt "$END" ]; do
                 ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                  -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL" || true
+                  -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
                 sleep 1
               done
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -c copy -f flv -flvflags no_duration_filesize "$RTMP_URL"
+                -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET"
             fi
           fi
