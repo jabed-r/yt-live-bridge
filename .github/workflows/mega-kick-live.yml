@@ -53,10 +53,10 @@ jobs:
     timeout-minutes: 350
 
     steps:
-      - name: Install FFmpeg, Megatools & Curl
+      - name: Install FFmpeg, Megatools, Curl & OpenSSL
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg megatools curl
+          sudo apt-get install -y -qq ffmpeg megatools curl openssl
 
       - name: Download & Verify Video from Mega
         run: |
@@ -178,7 +178,7 @@ jobs:
           verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
-      - name: Stream to Kick (Fail-Fast Gate)
+      - name: Stream to Kick (Diagnostic + Fail-Fast Gate)
         env:
           KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
           KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
@@ -187,12 +187,26 @@ jobs:
           OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
           INTRO_ENABLED: ${{ inputs.intro_enabled }}
         run: |
-          echo "KICK_RTMP_URL_LEN=${#KICK_RTMP_URL}"
-          echo "KICK_KEY_LEN=${#KICK_STREAM_KEY}"
-          test -n "$KICK_RTMP_URL"
-          test -n "$KICK_STREAM_KEY"
-          KICK_BASE="${KICK_RTMP_URL%/}"
-          KICK_TARGET="${KICK_BASE}/${KICK_STREAM_KEY}"
+          # Strip hidden spaces, CR, and LF
+          KICK_BASE=$(printf '%s' "$KICK_RTMP_URL" | tr -d '[:space:]')
+          KICK_BASE="${KICK_BASE%/}"
+          KICK_KEY=$(printf '%s' "$KICK_STREAM_KEY" | tr -d '[:space:]')
+
+          echo "KICK_RTMP_URL_LEN=${#KICK_BASE}"
+          echo "KICK_KEY_LEN=${#KICK_KEY}"
+          test -n "$KICK_BASE"
+          test -n "$KICK_KEY"
+
+          # Safe scheme check (no secret leaked)
+          echo "URL_SCHEME=$(echo "$KICK_BASE" | cut -d':' -f1)"
+          KICK_HOST=$(echo "$KICK_BASE" | sed -E 's|^rtmps?://([^/:]+).*|\1|')
+          echo "TLS_CHECK_START host=${KICK_HOST}"
+          if echo "$KICK_BASE" | grep -qi '^rtmps://'; then
+            timeout 8 openssl s_client -connect "${KICK_HOST}:443" -servername "$KICK_HOST" -brief </dev/null 2>&1 || true
+          fi
+          echo "TLS_CHECK_END"
+
+          KICK_TARGET="${KICK_BASE}/${KICK_KEY}"
 
           if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
             echo "Playing one-time starting video (no overlay)..."
@@ -201,10 +215,10 @@ jobs:
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+                -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
-                -c copy -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+                -c copy -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             fi
           fi
 
@@ -222,10 +236,10 @@ jobs:
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+                -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -c copy -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+                -c copy -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             fi
           }
 
@@ -241,7 +255,7 @@ jobs:
                   FAIL_COUNT=$((FAIL_COUNT + 1))
                   echo "Kick stream failed quickly (${ELAPSED}s). Attempt ${FAIL_COUNT}/${MAX_FAILS}..."
                   if [ "$FAIL_COUNT" -ge "$MAX_FAILS" ]; then
-                    echo "ERROR: Kick failed ${MAX_FAILS} times in a row (likely RTMPS/TLS or secret issue). Stopping."
+                    echo "ERROR: Kick failed ${MAX_FAILS} times in a row. Stopping."
                     exit 1
                   fi
                 else
