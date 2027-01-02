@@ -1,0 +1,255 @@
+name: Mega Kick Live (Kick Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mega_url:
+        description: "Mega Video Link"
+        required: true
+        type: string
+      intro_enabled:
+        description: "Play starting video once before live? (true = yes, false = no)"
+        required: true
+        type: choice
+        options:
+          - "false"
+          - "true"
+        default: "false"
+      intro_mega_url:
+        description: "Starting Video Mega Link (optional; leave empty to skip)"
+        required: false
+        default: ""
+        type: string
+      loop_enabled:
+        description: "Loop mode (true = loop, false = play once & end)"
+        required: true
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "true"
+      hours:
+        description: "Loop duration in hours (2, 3, 4, or 5)"
+        required: true
+        type: choice
+        options:
+          - "2"
+          - "3"
+          - "4"
+          - "5"
+        default: "2"
+      overlay_enabled:
+        description: "Apply 8s animated green-screen overlay? (true = REQUIRED, false = no)"
+        required: true
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "false"
+
+jobs:
+  kick_stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Install FFmpeg, Megatools & Curl
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg megatools curl
+
+      - name: Download & Verify Video from Mega
+        run: |
+          rm -f video.mp4
+          OK=0
+          for i in 1 2 3 4; do
+            echo "Video download attempt $i..."
+            if megadl --path video.mp4 "${{ inputs.mega_url }}" && test -s video.mp4; then
+              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 video.mp4 >/dev/null 2>&1; then
+                OK=1
+                break
+              fi
+            fi
+            rm -f video.mp4
+            sleep 5
+          done
+          test "$OK" -eq 1
+          ls -lh video.mp4
+
+      - name: Download & Verify Starting Intro (Optional, No Overlay)
+        if: ${{ inputs.intro_enabled == 'true' && inputs.intro_mega_url != '' }}
+        env:
+          INTRO_MEGA_URL: ${{ inputs.intro_mega_url }}
+        run: |
+          rm -f intro.mp4
+          OK=0
+          for i in 1 2 3 4; do
+            echo "Intro download attempt $i..."
+            if megadl --path intro.mp4 "$INTRO_MEGA_URL" && test -s intro.mp4; then
+              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 intro.mp4 >/dev/null 2>&1; then
+                OK=1
+                break
+              fi
+            fi
+            rm -f intro.mp4
+            sleep 5
+          done
+          test "$OK" -eq 1
+          ls -lh intro.mp4
+
+      - name: Prepare & Verify Overlay (Mega Primary -> GDrive Backup Gate)
+        if: ${{ inputs.overlay_enabled == 'true' }}
+        env:
+          OVERLAY_MEGA_URL: ${{ secrets.OVERLAY_MEGA_URL }}
+          OVERLAY_GDRIVE_URL: ${{ secrets.OVERLAY_GDRIVE_URL }}
+        run: |
+          rm -f overlay.mp4 overlay_ready.mov mega_err.log gdrive_err.log
+          OV_OK=0
+          OVERLAY_SOURCE=""
+
+          verify_media() {
+            local f="$1"
+            test -s "$f" || return 1
+            if file "$f" 2>/dev/null | grep -qiE "HTML|ASCII text|XML"; then
+              return 1
+            fi
+            ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$f" >/dev/null 2>&1
+          }
+
+          if [ -n "$OVERLAY_MEGA_URL" ]; then
+            echo "OVERLAY_MEGA_URL_LEN=${#OVERLAY_MEGA_URL}"
+            for i in 1 2 3 4; do
+              echo "[MEGA] Overlay download attempt $i..."
+              if megadl --path overlay.mp4 "$OVERLAY_MEGA_URL" >mega_err.log 2>&1 && verify_media overlay.mp4; then
+                OV_OK=1
+                OVERLAY_SOURCE="MEGA"
+                break
+              fi
+              echo "[MEGA] Attempt $i failed:"
+              tail -n 5 mega_err.log 2>/dev/null || true
+              rm -f overlay.mp4
+              sleep 5
+            done
+          fi
+
+          if [ "$OV_OK" -ne 1 ] && [ -n "$OVERLAY_GDRIVE_URL" ]; then
+            echo "Mega failed -> using Google Drive backup only..."
+            FILE_ID=""
+            if echo "$OVERLAY_GDRIVE_URL" | grep -qE '/d/[a-zA-Z0-9_-]+'; then
+              FILE_ID=$(echo "$OVERLAY_GDRIVE_URL" | sed -nE 's|.*/d/([a-zA-Z0-9_-]+).*|\1|p')
+            elif echo "$OVERLAY_GDRIVE_URL" | grep -qE 'id=[a-zA-Z0-9_-]+'; then
+              FILE_ID=$(echo "$OVERLAY_GDRIVE_URL" | sed -nE 's/.*id=([a-zA-Z0-9_-]+).*/\1/p')
+            elif echo "$OVERLAY_GDRIVE_URL" | grep -qE '^[a-zA-Z0-9_-]{15,}$'; then
+              FILE_ID="$OVERLAY_GDRIVE_URL"
+            fi
+
+            for i in 1 2 3 4; do
+              echo "[GDRIVE] Backup download attempt $i..."
+              : >gdrive_err.log
+              if [ -n "$FILE_ID" ]; then
+                DL_URL="https://drive.google.com/uc?export=download&confirm=t&id=${FILE_ID}"
+              else
+                DL_URL="$OVERLAY_GDRIVE_URL"
+              fi
+              if curl -fsSL -L -c /tmp/gd_cookies -b /tmp/gd_cookies "$DL_URL" -o overlay.mp4 2>gdrive_err.log; then
+                if verify_media overlay.mp4; then
+                  OV_OK=1
+                  OVERLAY_SOURCE="GDRIVE_BACKUP"
+                  break
+                fi
+              fi
+              tail -n 5 gdrive_err.log 2>/dev/null || true
+              rm -f overlay.mp4
+              sleep 5
+            done
+          fi
+
+          if [ "$OV_OK" -ne 1 ]; then
+            echo "ERROR: Both MEGA and GDRIVE overlay sources failed."
+            cat mega_err.log 2>/dev/null || true
+            cat gdrive_err.log 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "OVERLAY_SOURCE=$OVERLAY_SOURCE"
+          ffmpeg -nostdin -loglevel error -y -i overlay.mp4 \
+            -vf "chromakey=0x00FF00:0.25:0.12,despill=type=green:mix=0.8:expand=0,format=rgba" \
+            -c:v qtrle -an overlay_ready.mov
+          verify_media overlay_ready.mov
+          echo "OVERLAY_READY_VERIFIED=1"
+
+      - name: Stream to Kick (Fail-Fast Gate)
+        env:
+          KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
+          KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
+          LOOP_ENABLED: ${{ inputs.loop_enabled }}
+          HOURS: ${{ inputs.hours }}
+          OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
+          INTRO_ENABLED: ${{ inputs.intro_enabled }}
+        run: |
+          echo "KICK_RTMP_URL_LEN=${#KICK_RTMP_URL}"
+          echo "KICK_KEY_LEN=${#KICK_STREAM_KEY}"
+          test -n "$KICK_RTMP_URL"
+          test -n "$KICK_STREAM_KEY"
+          KICK_BASE="${KICK_RTMP_URL%/}"
+          KICK_TARGET="${KICK_BASE}/${KICK_STREAM_KEY}"
+
+          if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
+            echo "Playing one-time starting video (no overlay)..."
+            if [ "$OVERLAY_ENABLED" = "true" ]; then
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
+                -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
+                -g 60 -keyint_min 60 -sc_threshold 0 \
+                -c:a aac -b:a 192k -ar 48000 \
+                -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+            else
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
+                -c copy -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+            fi
+          fi
+
+          FAIL_COUNT=0
+          MAX_FAILS=3
+
+          run_ffmpeg() {
+            if [ "$OVERLAY_ENABLED" = "true" ]; then
+              test -s overlay_ready.mov
+              FILTER_COMPLEX="[1:v][0:v]scale2ref=w=iw:h=ih[ov_s][base];[base][ov_s]overlay=0:0:shortest=1:eof_action=repeat[outv]"
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                -stream_loop -1 -i overlay_ready.mov \
+                -filter_complex "$FILTER_COMPLEX" \
+                -map "[outv]" -map 0:a? \
+                -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
+                -g 60 -keyint_min 60 -sc_threshold 0 \
+                -c:a aac -b:a 192k -ar 48000 \
+                -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+            else
+              ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
+                -c copy -f flv -flvflags no_duration_filesize "$KICK_TARGET"
+            fi
+          }
+
+          if [ "$LOOP_ENABLED" = "true" ]; then
+            END=$(( $(date +%s) + HOURS * 3600 ))
+            while [ "$(date +%s)" -lt "$END" ]; do
+              START_TS=$(date +%s)
+              if run_ffmpeg; then
+                FAIL_COUNT=0
+              else
+                ELAPSED=$(( $(date +%s) - START_TS ))
+                if [ "$ELAPSED" -lt 15 ]; then
+                  FAIL_COUNT=$((FAIL_COUNT + 1))
+                  echo "Kick stream failed quickly (${ELAPSED}s). Attempt ${FAIL_COUNT}/${MAX_FAILS}..."
+                  if [ "$FAIL_COUNT" -ge "$MAX_FAILS" ]; then
+                    echo "ERROR: Kick failed ${MAX_FAILS} times in a row (likely RTMPS/TLS or secret issue). Stopping."
+                    exit 1
+                  fi
+                else
+                  FAIL_COUNT=0
+                fi
+              fi
+              sleep 2
+            done
+          else
+            run_ffmpeg
+          fi
