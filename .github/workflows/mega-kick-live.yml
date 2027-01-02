@@ -7,19 +7,6 @@ on:
         description: "Mega Video Link"
         required: true
         type: string
-      intro_enabled:
-        description: "Play starting video once before live? (true = yes, false = no)"
-        required: true
-        type: choice
-        options:
-          - "false"
-          - "true"
-        default: "false"
-      intro_mega_url:
-        description: "Starting Video Mega Link (optional; leave empty to skip)"
-        required: false
-        default: ""
-        type: string
       loop_enabled:
         description: "Loop mode (true = loop, false = play once & end)"
         required: true
@@ -37,15 +24,15 @@ on:
           - "3"
           - "4"
           - "5"
-        default: "2"
+        default: "5"
       overlay_enabled:
-        description: "Apply 8s animated green-screen overlay? (true = REQUIRED, false = no)"
+        description: "Apply 8s animated green-screen overlay? (true = yes, false = no)"
         required: true
         type: choice
         options:
           - "true"
           - "false"
-        default: "false"
+        default: "true"
 
 jobs:
   kick_stream:
@@ -75,27 +62,6 @@ jobs:
           done
           test "$OK" -eq 1
           ls -lh video.mp4
-
-      - name: Download & Verify Starting Intro (Optional, No Overlay)
-        if: ${{ inputs.intro_enabled == 'true' && inputs.intro_mega_url != '' }}
-        env:
-          INTRO_MEGA_URL: ${{ inputs.intro_mega_url }}
-        run: |
-          rm -f intro.mp4
-          OK=0
-          for i in 1 2 3 4; do
-            echo "Intro download attempt $i..."
-            if megadl --path intro.mp4 "$INTRO_MEGA_URL" && test -s intro.mp4; then
-              if ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 intro.mp4 >/dev/null 2>&1; then
-                OK=1
-                break
-              fi
-            fi
-            rm -f intro.mp4
-            sleep 5
-          done
-          test "$OK" -eq 1
-          ls -lh intro.mp4
 
       - name: Prepare & Verify Overlay (Mega Primary -> GDrive Backup Gate)
         if: ${{ inputs.overlay_enabled == 'true' }}
@@ -178,16 +144,14 @@ jobs:
           verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
-      - name: Stream to Kick (Stable 1080p60 CBR + Fail-Fast Gate)
+      - name: Stream to Kick (720p30 3500k CBR Ultrafast)
         env:
           KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
           KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
           LOOP_ENABLED: ${{ inputs.loop_enabled }}
           HOURS: ${{ inputs.hours }}
           OVERLAY_ENABLED: ${{ inputs.overlay_enabled }}
-          INTRO_ENABLED: ${{ inputs.intro_enabled }}
         run: |
-          # Strip hidden spaces, CR, and LF
           KICK_BASE=$(printf '%s' "$KICK_RTMP_URL" | tr -d '[:space:]')
           KICK_BASE="${KICK_BASE%/}"
           KICK_KEY=$(printf '%s' "$KICK_STREAM_KEY" | tr -d '[:space:]')
@@ -197,7 +161,6 @@ jobs:
           test -n "$KICK_BASE"
           test -n "$KICK_KEY"
 
-          # Safe scheme check (no secret leaked)
           echo "URL_SCHEME=$(echo "$KICK_BASE" | cut -d':' -f1)"
           KICK_HOST=$(echo "$KICK_BASE" | sed -E 's|^rtmps?://([^/:]+).*|\1|')
           echo "TLS_CHECK_START host=${KICK_HOST}"
@@ -208,40 +171,29 @@ jobs:
 
           KICK_TARGET="${KICK_BASE}/${KICK_KEY}"
 
-          if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
-            echo "Playing one-time starting video (1080p60 CBR, no overlay)..."
-            ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
-              -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1" \
-              -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
-              -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
-              -x264-params "nal-hrd=cbr:force-cfr=1" \
-              -c:a aac -b:a 160k -ar 48000 -ac 2 \
-              -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
-          fi
-
           FAIL_COUNT=0
           MAX_FAILS=3
 
           run_ffmpeg() {
             if [ "$OVERLAY_ENABLED" = "true" ]; then
               test -s overlay_ready.mov
-              FILTER_COMPLEX="[0:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1[base];[1:v][base]scale2ref=w=iw:h=ih[ov_s][base_r];[base_r][ov_s]overlay=0:0:shortest=1:eof_action=repeat[outv]"
+              FILTER_COMPLEX="[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1[base];[1:v][base]scale2ref=w=iw:h=ih[ov_s][base_r];[base_r][ov_s]overlay=0:0:shortest=1:eof_action=repeat[outv]"
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
                 -stream_loop -1 -i overlay_ready.mov \
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
-                -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
-                -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
+                -c:v libx264 -preset ultrafast -b:v 3500k -minrate 3500k -maxrate 3500k -bufsize 3500k -pix_fmt yuv420p \
+                -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -x264-params "nal-hrd=cbr:force-cfr=1" \
-                -c:a aac -b:a 160k -ar 48000 -ac 2 \
+                -c:a aac -b:a 128k -ar 48000 -ac 2 \
                 -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1" \
-                -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
-                -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
+                -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1" \
+                -c:v libx264 -preset ultrafast -b:v 3500k -minrate 3500k -maxrate 3500k -bufsize 3500k -pix_fmt yuv420p \
+                -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -x264-params "nal-hrd=cbr:force-cfr=1" \
-                -c:a aac -b:a 160k -ar 48000 -ac 2 \
+                -c:a aac -b:a 128k -ar 48000 -ac 2 \
                 -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             fi
           }
