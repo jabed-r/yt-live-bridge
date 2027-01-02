@@ -232,6 +232,7 @@ jobs:
           fi
 
           if [ "$PLATFORM" = "kick" ] || [ "$PLATFORM" = "both" ]; then
+            echo "KICK_RTMP_URL_LEN=${#KICK_RTMP_URL}"
             echo "KICK_KEY_LEN=${#KICK_STREAM_KEY}"
             test -n "$KICK_RTMP_URL"
             test -n "$KICK_STREAM_KEY"
@@ -241,7 +242,7 @@ jobs:
 
           if [ "$PLATFORM" = "both" ]; then
             OUT_FMT="tee"
-            OUT_TARGET="[f=flv:onfail=ignore]${YT_URL}|[f=flv:onfail=ignore]${KICK_URL}"
+            OUT_TARGET="[f=flv:flvflags=no_duration_filesize:onfail=ignore]${YT_URL}|[f=flv:flvflags=no_duration_filesize:onfail=ignore]${KICK_URL}"
           elif [ "$PLATFORM" = "kick" ]; then
             OUT_FMT="flv"
             OUT_TARGET="$KICK_URL"
@@ -259,10 +260,10 @@ jobs:
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
+                -flags +global_header -f "$OUT_FMT" "$OUT_TARGET" || true
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
-                -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
+                -c copy -f "$OUT_FMT" "$OUT_TARGET" || true
             fi
           fi
 
@@ -280,7 +281,7 @@ jobs:
                   -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                   -g 60 -keyint_min 60 -sc_threshold 0 \
                   -c:a aac -b:a 192k -ar 48000 \
-                  -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
+                  -flags +global_header -f "$OUT_FMT" "$OUT_TARGET" || true
                 sleep 1
               done
             else
@@ -291,18 +292,18 @@ jobs:
                 -c:v libx264 -preset medium -crf 17 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p \
                 -g 60 -keyint_min 60 -sc_threshold 0 \
                 -c:a aac -b:a 192k -ar 48000 \
-                -flags +global_header -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET"
+                -flags +global_header -f "$OUT_FMT" "$OUT_TARGET"
             fi
           else
             if [ "$LOOP_ENABLED" = "true" ]; then
               END=$(( $(date +%s) + HOURS * 3600 ))
               while [ "$(date +%s)" -lt "$END" ]; do
                 ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                  -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET" || true
+                  -c copy -f "$OUT_FMT" "$OUT_TARGET" || true
                 sleep 1
               done
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -c copy -f "$OUT_FMT" -flvflags no_duration_filesize "$OUT_TARGET"
+                -c copy -f "$OUT_FMT" "$OUT_TARGET"
             fi
           fi
