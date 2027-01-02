@@ -178,7 +178,7 @@ jobs:
           verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
-      - name: Stream to Kick (Re-Encode + Fail-Fast Gate)
+      - name: Stream to Kick (CBR Re-Encode + Fail-Fast Gate)
         env:
           KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
           KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
@@ -209,10 +209,11 @@ jobs:
           KICK_TARGET="${KICK_BASE}/${KICK_KEY}"
 
           if [ "$INTRO_ENABLED" = "true" ] && [ -s intro.mp4 ]; then
-            echo "Playing one-time starting video (no overlay, re-encoded)..."
+            echo "Playing one-time starting video (no overlay, CBR)..."
             ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
-              -c:v libx264 -preset veryfast -crf 20 -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p \
+              -c:v libx264 -preset veryfast -b:v 3500k -minrate 3500k -maxrate 3500k -bufsize 3500k -pix_fmt yuv420p \
               -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
+              -x264-params "nal-hrd=cbr:force-cfr=1" \
               -c:a aac -b:a 160k -ar 48000 -ac 2 \
               -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
           fi
@@ -228,14 +229,16 @@ jobs:
                 -stream_loop -1 -i overlay_ready.mov \
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
-                -c:v libx264 -preset veryfast -crf 20 -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p \
+                -c:v libx264 -preset veryfast -b:v 3500k -minrate 3500k -maxrate 3500k -bufsize 3500k -pix_fmt yuv420p \
                 -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
+                -x264-params "nal-hrd=cbr:force-cfr=1" \
                 -c:a aac -b:a 160k -ar 48000 -ac 2 \
                 -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
-                -c:v libx264 -preset veryfast -crf 20 -maxrate 4500k -bufsize 9000k -pix_fmt yuv420p \
+                -c:v libx264 -preset veryfast -b:v 3500k -minrate 3500k -maxrate 3500k -bufsize 3500k -pix_fmt yuv420p \
                 -r 30 -g 60 -keyint_min 60 -sc_threshold 0 \
+                -x264-params "nal-hrd=cbr:force-cfr=1" \
                 -c:a aac -b:a 160k -ar 48000 -ac 2 \
                 -rtmp_live live -f flv -flvflags no_duration_filesize "$KICK_TARGET"
             fi
