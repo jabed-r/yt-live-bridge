@@ -178,7 +178,7 @@ jobs:
           verify_media overlay_ready.mov
           echo "OVERLAY_READY_VERIFIED=1"
 
-      - name: Stream to Kick (1080p60 CBR + Fail-Fast Gate)
+      - name: Stream to Kick (Stable 1080p60 CBR + Fail-Fast Gate)
         env:
           KICK_RTMP_URL: ${{ secrets.KICK_RTMP_URL }}
           KICK_STREAM_KEY: ${{ secrets.KICK_STREAM_KEY }}
@@ -212,7 +212,7 @@ jobs:
             echo "Playing one-time starting video (1080p60 CBR, no overlay)..."
             ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i intro.mp4 \
               -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1" \
-              -c:v libx264 -preset veryfast -b:v 8000k -minrate 8000k -maxrate 8000k -bufsize 8000k -pix_fmt yuv420p \
+              -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
               -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
               -x264-params "nal-hrd=cbr:force-cfr=1" \
               -c:a aac -b:a 160k -ar 48000 -ac 2 \
@@ -230,7 +230,7 @@ jobs:
                 -stream_loop -1 -i overlay_ready.mov \
                 -filter_complex "$FILTER_COMPLEX" \
                 -map "[outv]" -map 0:a? \
-                -c:v libx264 -preset veryfast -b:v 8000k -minrate 8000k -maxrate 8000k -bufsize 8000k -pix_fmt yuv420p \
+                -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
                 -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
                 -x264-params "nal-hrd=cbr:force-cfr=1" \
                 -c:a aac -b:a 160k -ar 48000 -ac 2 \
@@ -238,7 +238,7 @@ jobs:
             else
               ffmpeg -nostdin -loglevel warning -re -fflags +genpts -i video.mp4 \
                 -vf "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1" \
-                -c:v libx264 -preset veryfast -b:v 8000k -minrate 8000k -maxrate 8000k -bufsize 8000k -pix_fmt yuv420p \
+                -c:v libx264 -preset superfast -b:v 5500k -minrate 5500k -maxrate 5500k -bufsize 5500k -pix_fmt yuv420p \
                 -r 60 -g 120 -keyint_min 120 -sc_threshold 0 \
                 -x264-params "nal-hrd=cbr:force-cfr=1" \
                 -c:a aac -b:a 160k -ar 48000 -ac 2 \
